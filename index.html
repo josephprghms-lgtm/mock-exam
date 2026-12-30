@@ -1,0 +1,107 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ACCA Mock Exam Centre</title>
+<style>
+:root{color-scheme:light dark;--bg:#eef1f4;--card:#fff;--ink:#14233b;--line:#c9d1dc;--brand:#1d4e89;--on:#fff;--warn:#a4271d}
+@media(prefers-color-scheme:dark){:root{--bg:#101722;--card:#192334;--ink:#e8edf5;--line:#34435c;--brand:#7db0ee;--on:#0c1420;--warn:#ff8a7e}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Segoe UI",system-ui,sans-serif}
+header{display:flex;justify-content:space-between;flex-wrap:wrap;padding:12px 20px;background:var(--card);border-bottom:3px solid var(--brand);position:sticky;top:0}
+main{max-width:860px;margin:auto;padding:24px 16px}
+input,textarea{display:block;width:100%;font:inherit;padding:10px;margin:4px 0 12px;border:1px solid var(--line);border-radius:4px;background:var(--card);color:var(--ink)}
+textarea{min-height:220px}
+button{font:inherit;font-weight:600;padding:10px 18px;border:0;border-radius:4px;background:var(--brand);color:var(--on);cursor:pointer;margin:0 8px 10px 0}
+button.bar{display:block;width:100%;text-align:left;padding:18px;background:var(--card);color:var(--ink);border:1px solid var(--line);border-left:8px solid var(--brand)}
+.q{white-space:pre-wrap;user-select:none}#msg{color:var(--warn);font-weight:600}
+@media print{body{display:none}}
+</style></head><body>
+<header><strong>ACCA Mock Exam Centre</strong><span id="status"></span></header>
+<main><p id="msg" role="alert"></p><div id="app"></div></main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+// Paste your two values from Supabase (never the secret / service_role key)
+const db = supabase.createClient("https://rhbrxyrdayrrbfwlmbzx.supabase.co", "sb_publishable_iEJAyAissMEeX8C8Nu90mA_uQ5lRxMa");
+const PAPERS = ["SBR","SBL","AAA","AFM","ATX","APM"];
+const app = document.getElementById("app"), msg = t => document.getElementById("msg").textContent = t || "";
+const status = t => document.getElementById("status").textContent = t;
+let user = "", exam = null;
+function el(tag, props = {}, parent = app) { const e = Object.assign(document.createElement(tag), props); parent.append(e); return e; }
+function screen(title) { app.textContent = ""; msg(); el("h1", { textContent: title }); }
+function field(label, type) { return el("input", { type }, el("label", { textContent: label })); }
+const bar = (t, fn) => el("button", { className: "bar", textContent: t, onclick: fn });
+
+function papers() {
+  screen("Choose your paper"); status("");
+  PAPERS.forEach(p => bar(p, () => mocks(p)));
+}
+async function mocks(paper) {
+  const { data, error } = await db.from("mocks").select().eq("paper", paper).order("id");
+  if (error) return msg("Could not load mocks. Check your connection.");
+  screen(paper + " mock exams");
+  if (!data.length) el("p", { textContent: "No mocks yet." });
+  data.forEach(m => bar(`${m.title} (${m.minutes} minutes)`, () => gate(m, paper)));
+  el("button", { textContent: "Back", onclick: papers });
+}
+function gate(m, paper) {
+  screen(m.title);
+  el("p", { textContent: "Full screen exam. Copy and paste are blocked. Leaving the exam 3 times submits your paper. The timer keeps running if you close the page." });
+  const name = field("Your full name", "text"), pw = field("Exam password", "password");
+  el("button", { textContent: "Start exam", onclick: async () => {
+    user = name.value.trim();
+    if (!user) return msg("Type your full name.");
+    document.documentElement.requestFullscreen?.().catch(() => {});
+    const key = `t:${m.id}:${user.toLowerCase()}`;
+    let token; try { token = localStorage.getItem(key); } catch {}
+    token ||= crypto.randomUUID();
+    const { data, error } = await db.rpc("start_mock", { p_mock: m.id, p_name: user, p_password: pw.value, p_token: token });
+    if (error || data.error) return msg(data?.error || "Could not start. Try again.");
+    try { localStorage.setItem(key, token); } catch {}
+    start(m, { ...data, token });
+  }});
+  el("button", { textContent: "Cancel", onclick: () => mocks(paper) });
+}
+function start(m, d) {
+  screen(m.title);
+  exam = { id: m.id, token: d.token, answers: d.answers, warnings: d.warnings, end: Date.now() + d.seconds_left * 1000, last: Date.now(), dirty: false };
+  d.questions.forEach((q, i) => {
+    el("p", { className: "q", textContent: q });
+    const t = el("textarea", { value: exam.answers[i] || "", spellcheck: false });
+    exam.answers[i] = t.value;
+    t.oninput = () => { exam.answers[i] = t.value; exam.dirty = true; };
+  });
+  let sure = false;
+  const sub = el("button", { textContent: "Submit exam", onclick: () => { if (sure) return finish(); sure = true; sub.textContent = "Click again to submit"; } });
+  exam.tick = setInterval(tick, 1000); exam.auto = setInterval(() => exam.dirty && save(false), 5000);
+  tick();
+}
+async function save(submit) {
+  const e = exam; e.dirty = false;
+  const { error } = await db.rpc("save_attempt", { p_mock: e.id, p_token: e.token, p_answers: e.answers, p_warnings: e.warnings, p_submit: submit });
+  if (error) { e.dirty = true; msg("Not saved. Check your internet."); } else msg();
+  return !error;
+}
+function tick() {
+  const s = Math.max(0, Math.ceil((exam.end - Date.now()) / 1000));
+  status(`${user} | ${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, "0")}:${String(s % 60).padStart(2, "0")} left | Warnings ${exam.warnings}/3`);
+  if (!s) finish();
+}
+async function finish() {
+  if (!exam || exam.ending) return;
+  exam.ending = true; clearInterval(exam.tick); clearInterval(exam.auto);
+  const done = async () => {
+    if (!await save(true)) { screen("Not submitted yet"); msg("Check your internet, then try again."); el("button", { textContent: "Try again", onclick: done }); return; }
+    exam = null; if (document.fullscreenElement) document.exitFullscreen();
+    screen("Exam submitted"); status(user); el("button", { textContent: "Back to papers", onclick: papers });
+  };
+  done();
+}
+function violate() {
+  if (!exam || exam.ending || Date.now() - exam.last < 2000) return;
+  exam.last = Date.now(); exam.warnings++;
+  if (exam.warnings >= 3) return finish();
+  save(false).then(() => msg(`Warning ${exam?.warnings} of 3: stay on the exam screen. Click here to return to full screen.`));
+}
+document.getElementById("msg").onclick = () => exam && document.documentElement.requestFullscreen?.();
+document.addEventListener("visibilitychange", () => document.hidden && violate());
+addEventListener("blur", violate);
+document.addEventListener("fullscreenchange", () => !document.fullscreenElement && violate());
+["copy","cut","paste","drop","contextmenu"].forEach(n => document.addEventListener(n, e => exam && e.preventDefault()));
+papers();
+</script></body></html>

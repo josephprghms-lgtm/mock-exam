@@ -1,0 +1,59 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Teacher area</title>
+<style>
+:root{color-scheme:light dark}body{font:16px/1.5 "Segoe UI",system-ui,sans-serif;max-width:860px;margin:auto;padding:20px}
+input,select,textarea{display:block;width:100%;box-sizing:border-box;font:inherit;padding:9px;margin:4px 0 10px}textarea{min-height:160px}
+button{font:inherit;padding:8px 14px;margin:4px 8px 4px 0}pre{white-space:pre-wrap;font:inherit}details{border-bottom:1px solid gray;padding:8px 0}
+</style></head><body>
+<h1>Teacher area</h1><p id="msg" role="alert"></p>
+<div id="in"><input id="email" type="email" placeholder="Email"><input id="pw" type="password" placeholder="Password"><button id="go">Log in</button></div>
+<div id="panel" hidden>
+<button id="out">Log out</button>
+<h2>Add a mock</h2>
+<select id="paper"><option>SBR<option>SBL<option>AAA<option>AFM<option>ATX<option>APM</select>
+<input id="title" placeholder="Mock title"><input id="mins" type="number" value="195" aria-label="Minutes"><input id="mpw" placeholder="Exam password">
+<textarea id="qs" placeholder="Questions. Put a line with only --- between questions."></textarea><button id="add">Add mock</button>
+<h2>Mocks</h2><div id="mocks"></div>
+<h2>Student answers</h2><button id="ref">Refresh</button><div id="answers"></div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+// Same two values as in index.html
+const db = supabase.createClient("https://rhbrxyrdayrrbfwlmbzx.supabase.co", "sb_publishable_iEJAyAissMEeX8C8Nu90mA_uQ5lRxMa");
+const $ = id => document.getElementById(id), msg = t => $("msg").textContent = t;
+const el = (tag, text, parent) => { const e = document.createElement(tag); e.textContent = text; parent.append(e); return e; };
+function remover(table, id, label, parent) {
+  let sure = false;
+  const b = el("button", label, parent);
+  b.onclick = async () => { if (!sure) { sure = true; b.textContent = "Click again to confirm"; return; }
+    const { error } = await db.from(table).delete().eq("id", id); error ? msg(error.message) : load(); };
+}
+async function load() {
+  const m = await db.from("mocks").select().order("paper");
+  const a = await db.from("attempts").select("*, mocks(title)").order("id", { ascending: false });
+  if (m.error || a.error) return msg("Could not load.");
+  $("mocks").textContent = ""; $("answers").textContent = "";
+  m.data.forEach(x => { const p = el("p", `${x.paper}: ${x.title} (${x.minutes} min) `, $("mocks")); remover("mocks", x.id, "Delete mock and its answers", p); });
+  a.data.forEach(x => {
+    const d = el("details", "", $("answers"));
+    el("summary", `${x.student} | ${x.mocks.title} | warnings ${x.warnings} | ${x.submitted_at ? "submitted" : "not submitted"}`, d);
+    x.answers.forEach((t, i) => el("pre", `Answer ${i + 1}:\n${t || "(blank)"}`, d));
+    remover("attempts", x.id, "Delete attempt (allow retake)", d);
+  });
+}
+$("go").onclick = async () => {
+  const { error } = await db.auth.signInWithPassword({ email: $("email").value.trim(), password: $("pw").value });
+  if (error) return msg("Wrong email or password.");
+  const { data } = await db.rpc("is_teacher");
+  if (!data) { await db.auth.signOut(); return msg("This account is not a teacher."); }
+  msg(""); $("in").hidden = true; $("panel").hidden = false; load();
+};
+$("add").onclick = async () => {
+  const questions = $("qs").value.split(/^\s*---\s*$/m).map(q => q.trim()).filter(Boolean);
+  if (!$("title").value.trim() || !$("mpw").value || !questions.length || !(+$("mins").value > 0)) return msg("Fill in every box.");
+  const { error } = await db.rpc("save_mock", { p_paper: $("paper").value, p_title: $("title").value.trim(), p_minutes: +$("mins").value, p_password: $("mpw").value, p_questions: questions });
+  if (error) return msg(error.message);
+  msg("Mock added."); $("title").value = $("qs").value = $("mpw").value = ""; load();
+};
+$("ref").onclick = load;
+$("out").onclick = async () => { await db.auth.signOut(); location.reload(); };
+</script></body></html>
